@@ -8,6 +8,16 @@ This plan adds explicit conversation routing and protects the Studio's oMLX serv
 - Switching routes starts a fresh conversation. Keep existing history associated with its original connection and require an explicit route for new conversations.
 - Use separate Hermes profiles for Private and Cloud. Enforce Private on the Studio with Inkling through oMLX, local auxiliary inference and tools, restricted egress, and no cloud fallback. Cloud uses Codex through the eligible ChatGPT subscription.
 
+## Direct ChatGPT subscription sign-in
+
+- Offer **Continue with ChatGPT** in Cloud setup once Tether has a supported registration path. The documented dynamic registration flow is for open-source and locally hosted apps. Tether's public repository currently has no open-source license. Confirm eligibility for the intended distribution before enabling this flow.
+- Use OpenAI's browser authorization flow with PKCE, state, nonce, and a loopback callback for dynamic registration. Validate the ID token and the plan-usage scopes, store credentials in Keychain per authorized account, and handle refresh, reauthorization, and sign-out.
+- Keep direct ChatGPT and Hermes Cloud as distinct providers. Bind each Cloud conversation to its original account and provider. Send only that conversation's history to the selected provider. Private requests continue through the Studio queue.
+- Stream supported requests through the Responses API. The subscription preview requires client-managed history and disables background mode. Show direct ChatGPT replies as an interactive chat and reserve durable job controls for providers that support them.
+- Before rollout, verify callback delivery on a physical iPhone, eligible and ineligible accounts, expired authorization, interrupted streams, and that Cloud sends zero requests to the Inkling endpoint.
+
+[OpenAI registration guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [Responses API preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+
 ## Studio queue and overload protection
 
 - Keep one durable Studio-side queue for Inkling. Initially admit at most **one active private job** across devices. Cloud jobs run independently. Route every participating Inkling caller through the same admission gate.
