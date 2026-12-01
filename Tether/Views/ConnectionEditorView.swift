@@ -24,7 +24,8 @@ struct ConnectionEditorView: View {
     @State private var testedAt: Date?
     @State private var testTask: Task<Void, Never>?
 
-    init(connection: AgentConnection? = nil, apiKey: String = "", onSaved: (() -> Void)? = nil) {
+    init(connection: AgentConnection? = nil, apiKey: String = "",
+         initialConversationRoute: AgentConnection.ConversationRoute? = nil, onSaved: (() -> Void)? = nil) {
         self.onSaved = onSaved
         existing = connection
         draftID = connection?.id ?? UUID()
@@ -33,7 +34,7 @@ struct ConnectionEditorView: View {
         _route = State(initialValue: connection?.route ?? .tailscale)
         _transport = State(initialValue: connection?.transport ?? .apiServer)
         _username = State(initialValue: connection?.username ?? "admin")
-        _conversationRoute = State(initialValue: connection?.conversationRoute)
+        _conversationRoute = State(initialValue: connection == nil ? initialConversationRoute : connection?.conversationRoute)
         _apiKey = State(initialValue: apiKey)
         _credentialOrigin = State(initialValue: connection?.normalizedBaseURL)
         _detectedModel = State(initialValue: connection?.modelName)

@@ -10,6 +10,7 @@ struct ChatView: View {
     @State private var showingRoutes = false
     @State private var showingConnections = false
     @State private var addingServer = false
+    @State private var routeToConfigure: AgentConnection.ConversationRoute?
     @State private var showingModels = false
     @State private var showingSteer = false
     @State private var instructions = ""
@@ -53,7 +54,7 @@ struct ChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .confirmationDialog("Start a conversation", isPresented: $showingRoutes, titleVisibility: .visible) {
-                if model.selectedConnection?.conversationRoute == nil {
+                if let current = model.selectedConnection, current.conversationRoute == nil {
                     Button("New chat on current connection") {
                         input = ""
                         referencedApp = nil
@@ -70,12 +71,15 @@ struct ChatView: View {
                         }
                     }
                     if connections.isEmpty {
-                        Button("Set up \(route.title)") { showingConnections = true }
+                        Button("Set up \(route.title)") { routeToConfigure = route }
                     }
                 }
             }
             .sheet(isPresented: $showingConnections) { NavigationStack { ConnectionListView() } }
             .sheet(isPresented: $addingServer) { NavigationStack { ConnectionEditorView() } }
+            .sheet(item: $routeToConfigure) { route in
+                NavigationStack { ConnectionEditorView(initialConversationRoute: route) }
+            }
             .sheet(isPresented: $showingModels) { ModelPickerView() }
             .sheet(isPresented: $showingSteer) {
                 NavigationStack {
@@ -122,11 +126,13 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "circle.lefthalf.filled").frame(width: 44, height: 44)
             }.accessibilityLabel("Appearance").accessibilityValue(appearance.rawValue)
-            if model.selectedConnection != nil {
-                Button { showingRoutes = true; composerFocused = false } label: {
-                    Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
-                }.accessibilityLabel("New conversation")
-            }
+            Button { showingRoutes = true; composerFocused = false } label: {
+                Label("Private / Cloud", systemImage: "square.and.pencil")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .background(Studio.paper, in: Capsule())
+            }.accessibilityHint("Start a new conversation")
         }.foregroundStyle(Studio.ink).padding(.horizontal, 18).padding(.vertical, 4).background(Studio.canvas)
     }
 
