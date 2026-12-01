@@ -9,6 +9,7 @@ struct ChatView: View {
     @State private var input = ""
     @State private var showingConnections = false
     @State private var addingServer = false
+    @State private var pendingRouteSwitch: AgentConnection.ConversationRoute?
     @State private var routeToConfigure: AgentConnection.ConversationRoute?
     @State private var showingModels = false
     @State private var showingSteer = false
@@ -46,21 +47,35 @@ struct ChatView: View {
                         ScrollView { ApprovalCard(approval: approval) }
                             .frame(maxHeight: 180).background(Studio.paper)
                     }
+                    conversationRouteToggle
                     composer
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    chatHeader
-                    conversationRouteToggle
-                }.background(Studio.canvas)
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showingConnections) { NavigationStack { ConnectionListView() } }
             .sheet(isPresented: $addingServer) { NavigationStack { ConnectionEditorView() } }
             .sheet(item: $routeToConfigure) { route in
-                NavigationStack { ConnectionEditorView(initialConversationRoute: route) }
+                NavigationStack {
+                    ConnectionEditorView(initialConversationRoute: route, onSaved: {
+                        if model.selectedConnection?.conversationRoute == route {
+                            model.newConversation()
+                        }
+                        routeToConfigure = nil
+                    })
+                }
+            }
+            .alert("Start a new chat?", isPresented: Binding(
+                get: { pendingRouteSwitch != nil },
+                set: { if !$0 { pendingRouteSwitch = nil } }
+            ), presenting: pendingRouteSwitch) { route in
+                Button("Start \(route.title) chat") {
+                    openRoute(route)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Your conversation stays on its current provider. Any unsent message will be cleared.")
             }
             .sheet(isPresented: $showingModels) { ModelPickerView() }
             .sheet(isPresented: $showingSteer) {
@@ -163,16 +178,29 @@ struct ChatView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
+        .background(Studio.canvas)
     }
 
     private func chooseRoute(_ route: AgentConnection.ConversationRoute) {
         guard model.selectedConversation?.route != route else { return }
         composerFocused = false
-        guard let connection = model.connections.first(where: { $0.conversationRoute == route }) else {
-            routeToConfigure = route
-            return
+        if !model.messages.isEmpty || !input.isEmpty || referencedApp != nil {
+            pendingRouteSwitch = route
+        } else {
+            openRoute(route)
         }
+    }
+
+    private func openRoute(_ route: AgentConnection.ConversationRoute) {
+        if let connection = model.connections.first(where: { $0.conversationRoute == route }) {
+            startChat(on: connection)
+        } else {
+            routeToConfigure = route
+        }
+    }
+
+    private func startChat(on connection: AgentConnection) {
         input = ""
         referencedApp = nil
         model.startConversation(on: connection)
@@ -208,7 +236,7 @@ struct ChatView: View {
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 18) {
-            AgentLoop().frame(height: 150).frame(maxWidth: .infinity)
+            AgentLoop().frame(width: 56, height: 56)
             Text(model.selectedConnection == nil ? "Meet your agent." : "What’s on your mind?")
                 .font(.system(.largeTitle, design: .rounded, weight: .bold)).foregroundStyle(Studio.ink)
             if model.selectedConnection == nil {
@@ -216,7 +244,7 @@ struct ChatView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Connect to Hermes") { addingServer = true }.buttonStyle(TetherPrimaryButtonStyle())
             } else if model.selectedConnection?.conversationRoute != nil && model.selectedConversation?.route == nil {
-                Text("Choose Private or Cloud above to start a chat.").foregroundStyle(.secondary)
+                Text("Choose Private or Cloud to start a chat.").foregroundStyle(.secondary)
             } else {
                 suggestion("Plan my day", icon: "sun.horizon") {
                     input = "Help me plan my day. Ask me about my priorities first."; composerFocused = true
