@@ -45,7 +45,7 @@ struct RunApproval: Codable, Equatable, Sendable {
 }
 
 struct PendingRun: Codable, Equatable, Sendable {
-    enum State: String, Codable, Sendable { case submitting, running, waitingForNetwork }
+    enum State: String, Codable, Sendable { case submitting, queued, running, waitingForNetwork }
 
     let idempotencyKey: String
     var runID: String?
@@ -59,6 +59,7 @@ struct PendingRun: Codable, Equatable, Sendable {
     var stopRequested: Bool? = nil
     var firstSubmissionAt: Date? = nil
     var retentionSeconds: TimeInterval? = nil
+    var queueReason: String? = nil
 }
 
 struct Conversation: Identifiable, Codable, Equatable, Sendable {
@@ -71,6 +72,17 @@ struct Conversation: Identifiable, Codable, Equatable, Sendable {
     var activities: [AgentActivity]
     var pendingRun: PendingRun?
     var modelChoice: ModelChoice?
+    var route: AgentConnection.ConversationRoute?
+    var lastRunStatus: String?
+
+    var activityStatus: String? {
+        switch pendingRun?.state {
+        case .submitting, .queued: "Queued"
+        case .running: "Running"
+        case .waitingForNetwork: "Reconnecting"
+        case nil: lastRunStatus
+        }
+    }
 
     init(
         id: UUID = UUID(), connectionID: UUID, title: String = "New chat",

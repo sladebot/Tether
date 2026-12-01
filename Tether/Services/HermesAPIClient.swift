@@ -72,6 +72,10 @@ struct HermesAPIClient: Sendable {
                   capabilities.auth.required else {
                 throw ClientError.notHermesAPIServer
             }
+            if connection.conversationRoute == .privateStudio,
+               capabilities.features?.privateQueue != true {
+                throw ClientError.durableRunsUnavailable("Private requires a Studio queue endpoint")
+            }
             let required = [
                 ("run submission", capabilities.features?.runSubmission),
                 ("run status", capabilities.features?.runStatus),
@@ -798,7 +802,8 @@ struct RunStatus: Decodable, Sendable {
     let output: String?
     let error: String?
     let approval: HermesRunEvent?
-    enum CodingKeys: String, CodingKey { case runID = "run_id", status, output, error, approval }
+    let queueReason: String?
+    enum CodingKeys: String, CodingKey { case runID = "run_id", status, output, error, approval; case queueReason = "queue_reason" }
 }
 
 struct HermesRunEvent: Decodable, Sendable {
@@ -934,12 +939,14 @@ private struct APIServerCapabilities: Decodable {
                 case retentionSeconds = "retention_seconds"
             }
         }
+        let privateQueue: Bool?
         let runSubmission: Bool?
         let runStatus: Bool?
         let runEventsSSE: Bool?
         let runStop: Bool?
         let runsIdempotency: Idempotency?
         enum CodingKeys: String, CodingKey {
+            case privateQueue = "private_queue"
             case runSubmission = "run_submission"
             case runStatus = "run_status"
             case runEventsSSE = "run_events_sse"

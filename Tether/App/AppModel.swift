@@ -154,7 +154,14 @@ final class AppModel: ObservableObject {
 
     var selectedModelChoice: ModelChoice? { selectedConversation?.modelChoice }
 
-    func upsert(_ proposed: AgentConnection, apiKey: String) {
+    func upsert(_ proposed: AgentConnection, apiKey: String) -> Bool {
+        if connections.contains(where: {
+            $0.conversationRoute != nil && $0.normalizedBaseURL == proposed.normalizedBaseURL &&
+            $0.conversationRoute != proposed.conversationRoute
+        }) {
+            alertMessage = "Use a separate endpoint for each conversation route."
+            return false
+        }
         let connection = proposed.preservingServerIdentity(previous: connections.first { $0.id == proposed.id })
         saveCurrentChat()
         detachFromRun()
@@ -184,6 +191,7 @@ final class AppModel: ObservableObject {
         loadConversations(for: connection.id)
         connectionState = .idle
         Task { await checkSelectedConnection() }
+        return true
     }
 
     func apiKey(for connection: AgentConnection) -> String { store.credential(for: connection) }
@@ -294,11 +302,63 @@ final class AppModel: ObservableObject {
         saveConversations()
     }
 
+    var allConversations: [Conversation] {
+        connections.flatMap { connection in
+            connection.id == selectedConnectionID ? conversations : store.loadConversations(for: connection.id).0
+        }
+    }
+
+    func refreshInactiveActivity() async {
+        let candidates = allConversations.filter { $0.id != selectedConversationID && $0.pendingRun?.runID != nil }
+        for conversation in candidates {
+            guard !Task.isCancelled,
+                  let connection = connections.first(where: { $0.id == conversation.connectionID }),
+                  let runID = conversation.pendingRun?.runID else { continue }
+            let client = HermesAPIClient(connection: connection, apiKey: apiKey(for: connection))
+            guard let status = try? await client.runStatus(runID), !Task.isCancelled,
+                  connections.contains(where: { $0.id == connection.id }),
+                  conversation.id != selectedConversationID else { continue }
+            let selectedConnection = connection.id == selectedConnectionID
+            let (saved, selection) = selectedConnection ? (conversations, selectedConversationID) : store.loadConversations(for: connection.id)
+            var updated = saved
+            guard let index = updated.firstIndex(where: { $0.id == conversation.id }),
+                  var pending = updated[index].pendingRun, pending.runID == runID else { continue }
+            switch status.status {
+            case "completed", "failed", "cancelled", "interrupted":
+                updated[index].pendingRun = nil
+                updated[index].lastRunStatus = status.status == "completed" ? "Completed" :
+                    status.status == "cancelled" ? "Cancelled" : "Failed"
+                if let message = updated[index].messages.firstIndex(where: { $0.id == pending.assistantMessageID }) {
+                    if let output = status.output ?? status.error {
+                        updated[index].messages[message].content = output
+                    } else if updated[index].messages[message].content.isEmpty {
+                        updated[index].messages.remove(at: message)
+                    }
+                }
+            default:
+                pending.state = status.status == "queued" ? .queued : .running
+                pending.queueReason = status.queueReason
+                guard pending != updated[index].pendingRun else { continue }
+                updated[index].pendingRun = pending
+            }
+            updated[index].updatedAt = Date()
+            store.saveConversations(updated, selectedID: selection, for: connection.id)
+            if selectedConnection { conversations = updated }
+            else { objectWillChange.send() }
+        }
+    }
+
+    func startConversation(on connection: AgentConnection) {
+        select(connection)
+        newConversation()
+    }
+
     func newConversation() {
         guard let connectionID = selectedConnectionID else { return }
         saveCurrentChat()
         detachFromRun()
-        let conversation = Conversation(connectionID: connectionID)
+        var conversation = Conversation(connectionID: connectionID)
+        conversation.route = selectedConnection?.conversationRoute
         conversations.insert(conversation, at: 0)
         selectedConversationID = conversation.id
         messages = []
@@ -306,6 +366,10 @@ final class AppModel: ObservableObject {
     }
 
     func selectConversation(_ conversation: Conversation) {
+        if conversation.connectionID != selectedConnectionID {
+            guard let connection = connections.first(where: { $0.id == conversation.connectionID }) else { return }
+            select(connection)
+        }
         guard conversation.id != selectedConversationID else { return }
         saveCurrentChat()
         detachFromRun()
@@ -316,6 +380,15 @@ final class AppModel: ObservableObject {
     }
 
     func deleteConversation(_ conversation: Conversation) {
+        guard conversation.pendingRun == nil else { return }
+        if conversation.connectionID != selectedConnectionID {
+            let (saved, selection) = store.loadConversations(for: conversation.connectionID)
+            store.saveConversations(saved.filter { $0.id != conversation.id },
+                                    selectedID: selection == conversation.id ? nil : selection,
+                                    for: conversation.connectionID)
+            objectWillChange.send()
+            return
+        }
         if selectedConversationID == conversation.id { detachFromRun() }
         conversations.removeAll { $0.id == conversation.id }
         if conversations.isEmpty, let connectionID = selectedConnectionID {
@@ -332,6 +405,10 @@ final class AppModel: ObservableObject {
     func send(_ text: String, referencing app: MiniApp? = nil) {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, let connection = selectedConnection, !isResponding else { return }
+        if connection.conversationRoute != nil, selectedConversation?.route != connection.conversationRoute {
+            alertMessage = "Start a new conversation on this route."
+            return
+        }
         var serverInput = input
         if let app {
             do {
@@ -352,7 +429,7 @@ final class AppModel: ObservableObject {
             conversations[index].pendingRun = PendingRun(
                 idempotencyKey: UUID().uuidString.lowercased(), runID: nil, turnID: turnID,
                 assistantMessageID: assistantID, input: serverInput, conversationHistory: history,
-                createdAt: Date(), state: .submitting, modelChoice: selectedModelChoice
+                createdAt: Date(), state: .submitting, modelChoice: connection.conversationRoute == nil ? selectedModelChoice : nil
             )
             conversations[index].updatedAt = Date()
         }
@@ -528,7 +605,7 @@ final class AppModel: ObservableObject {
                     delay = 2
                 } catch {
                     if Task.isCancelled { return }
-                    if let message = Self.savedRunFailureMessage(error) {
+                    if let message = Self.savedRunFailureMessage(error, privateQueue: connection.conversationRoute == .privateStudio) {
                         current.failureMessage = message
                         self.miniAppJob = current
                         self.persistMiniAppJob()
@@ -666,14 +743,14 @@ final class AppModel: ObservableObject {
                 )
                 try Task.checkCancellation()
                 pending.runID = submission.runID
-                pending.state = .running
+                pending.state = submission.status == "queued" ? .queued : .running
                 updatePending(pending)
             } catch is CancellationError {
                 return
             } catch {
                 if Task.isCancelled { return }
                 if blockIfUnauthorized(error) { return }
-                if let message = Self.savedRunFailureMessage(error) {
+                if let message = Self.savedRunFailureMessage(error, privateQueue: connection.conversationRoute == .privateStudio) {
                     failPending(pending, message: message)
                     return
                 }
@@ -683,7 +760,7 @@ final class AppModel: ObservableObject {
         }
         guard let runID = pending.runID else { return }
 
-        if pending.stopRequested != true {
+        if pending.stopRequested != true && connection.conversationRoute != .privateStudio {
             do {
                 for try await event in client.runEvents(runID) {
                     if Task.isCancelled { return }
@@ -722,8 +799,9 @@ final class AppModel: ObservableObject {
                     return
                 default:
                     if pending.stopRequested == true { try await client.stopRun(runID) }
-                    pending.state = .running
-                    updatePending(pending)
+                    pending.state = status.status == "queued" ? .queued : .running
+                    pending.queueReason = status.queueReason
+                    if selectedConversation?.pendingRun != pending { updatePending(pending) }
                 }
                 delay = 1
             } catch is CancellationError {
@@ -731,7 +809,7 @@ final class AppModel: ObservableObject {
             } catch {
                 if Task.isCancelled { return }
                 if blockIfUnauthorized(error) { return }
-                if let message = Self.savedRunFailureMessage(error) {
+                if let message = Self.savedRunFailureMessage(error, privateQueue: connection.conversationRoute == .privateStudio) {
                     failPending(pending, message: message)
                     return
                 }
@@ -742,7 +820,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    nonisolated static func savedRunFailureMessage(_ error: Error) -> String? {
+    nonisolated static func savedRunFailureMessage(_ error: Error, privateQueue: Bool = false) -> String? {
         if let clientError = error as? HermesAPIClient.ClientError {
             switch clientError {
             case .durableRunsUnavailable, .notHermesAPIServer, .invalidURL:
@@ -754,6 +832,10 @@ final class AppModel: ObservableObject {
         switch status {
         case 404, 410:
             return "Hermes cannot find this saved run or the required API route. Check the original server and its run retention. No replacement run was started."
+        case 413, 422:
+            return error.localizedDescription
+        case 429 where privateQueue:
+            return error.localizedDescription
         case 409:
             return "Hermes reported a conflict for this saved request. Check the original run before starting another; it may already be running. No replacement run was started."
         default:
@@ -891,6 +973,7 @@ final class AppModel: ObservableObject {
                 conversations[index].activities[activityIndex].title = "Sub-agent finished"
             }
         }
+        conversations[index].lastRunStatus = "Completed"
         conversations[index].pendingRun = nil
         conversations[index].updatedAt = Date()
         isResponding = false
@@ -902,6 +985,7 @@ final class AppModel: ObservableObject {
     private func failPending(_ pending: PendingRun, message: String) {
         pendingApproval = nil
         guard let index = currentConversationIndex else { return }
+        conversations[index].lastRunStatus = "Failed"
         conversations[index].pendingRun = nil
         conversations[index].updatedAt = Date()
         if let messageIndex = messages.firstIndex(where: { $0.id == pending.assistantMessageID }),
@@ -917,6 +1001,7 @@ final class AppModel: ObservableObject {
     private func cancelPending(_ pending: PendingRun) {
         pendingApproval = nil
         guard let index = currentConversationIndex else { return }
+        conversations[index].lastRunStatus = "Cancelled"
         conversations[index].pendingRun = nil
         if let messageIndex = messages.firstIndex(where: { $0.id == pending.assistantMessageID }),
            messages[messageIndex].content.isEmpty { messages.remove(at: messageIndex) }

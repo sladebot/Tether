@@ -2,6 +2,9 @@
 
 Native iPhone chat, Hermes bots, and mini apps connected to your Mac Studio over Tailscale. All agent and model execution happens in Hermes on that Mac, including its local oMLX model and any providers configured in Hermes. There are no independent OpenAI or Claude account connectors and no phone-created bot catalog.
 
+For the Private and Cloud conversation routes, see [Studio queue setup](scripts/studio/README.md)
+and the [rollout and memory validation plan](docs/private-cloud-build-plan.md).
+
 ## Providers
 
 Open **Providers → Add provider → Hermes**, enter your Tailscale URL and API token, then save. Hermes is the only connector currently available. Each saved provider has its own server identity and conversations; models offered inside Hermes are still discovered from that server.

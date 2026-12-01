@@ -57,6 +57,14 @@ struct AgentConnection: Identifiable, Codable, Hashable, Sendable {
         var symbol: String { self == .local ? "wifi" : "network.badge.shield.half.filled" }
     }
 
+    enum ConversationRoute: String, Codable, CaseIterable, Identifiable, Sendable {
+        case privateStudio, cloud
+        var id: Self { self }
+        var title: String { self == .privateStudio ? "Private" : "Cloud" }
+        var icon: String { self == .privateStudio ? "lock.shield" : "cloud" }
+    }
+
+    var conversationRoute: ConversationRoute?
     var id: UUID
     var name: String
     var baseURL: String
@@ -77,7 +85,7 @@ struct AgentConnection: Identifiable, Codable, Hashable, Sendable {
         self.providerKind = providerKind
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, baseURL, route, transport, username, modelName, providerKind }
+    private enum CodingKeys: String, CodingKey { case id, name, baseURL, route, transport, username, modelName, providerKind, conversationRoute }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -87,6 +95,7 @@ struct AgentConnection: Identifiable, Codable, Hashable, Sendable {
         route = try values.decode(Route.self, forKey: .route)
         username = try values.decodeIfPresent(String.self, forKey: .username)
         modelName = try values.decodeIfPresent(String.self, forKey: .modelName)
+        conversationRoute = try values.decodeIfPresent(ConversationRoute.self, forKey: .conversationRoute)
         providerKind = try values.decodeIfPresent(ProviderKind.self, forKey: .providerKind) ?? .hermes
         if let saved = try values.decodeIfPresent(Transport.self, forKey: .transport) {
             transport = saved
@@ -116,7 +125,7 @@ struct AgentConnection: Identifiable, Codable, Hashable, Sendable {
     // Conversations and durable jobs belong to a server identity, not an editable label.
     func preservingServerIdentity(previous: AgentConnection?) -> AgentConnection {
         guard let previous, previous.id == id,
-              previous.transport != transport || previous.normalizedBaseURL != normalizedBaseURL else { return self }
+              previous.transport != transport || previous.normalizedBaseURL != normalizedBaseURL || previous.conversationRoute != conversationRoute else { return self }
         var separate = self
         separate.id = UUID()
         return separate

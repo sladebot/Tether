@@ -3,6 +3,31 @@ import CryptoKit
 @testable import Tether
 
 final class TetherTests: XCTestCase {
+    func testChatWidgetParsingAcrossModelFormattingVariations() {
+        let memory = #"::widget{id="w_ram1" alt="Memory: 38% free of 64 GB · wired 32.7 GB · swap 3.4/5 GB used"}"#
+        let second = #"""
+        ::widget {
+          alt = "Process \"Hermes\" uses {2 GB}"
+          id = 'process'
+        }
+        """#
+        XCTAssertEqual(ChatWidgetPart.parse("Summary\n" + memory + "\n" + second), [
+            .text("Summary\n"),
+            .widget("Memory: 38% free of 64 GB · wired 32.7 GB · swap 3.4/5 GB used"),
+            .text("\n"),
+            .widget("Process \"Hermes\" uses {2 GB}")
+        ])
+    }
+
+    func testChatWidgetParsingPreservesCodeAndIncompleteOrInvalidMarkup() {
+        let reference = #"::widget{id="w" alt="Example"}"#
+        let invalid = #"::widget{id="x" id="y" alt="Duplicate ID"}"#
+        for content in ["`" + reference + "`", "```md\n" + reference + "\n```",
+                        "```md\n" + reference, String(reference.dropLast()), invalid] {
+            XCTAssertEqual(ChatWidgetPart.parse(content), [.text(content)])
+        }
+    }
+
     func testFeatureReportDistinguishesFlagsFromMetadataAndClientCoverage() throws {
         let json = #"{"platform":"hermes-agent","features":{"audio_api":false,"run_stop":true,"runs_idempotency":{"supported":true,"durable":true,"retention_seconds":86400},"browser_extension_control":{"enabled":false,"capabilities":[]},"future_flag":"unknown","numeric":1}}"#
         let report = try JSONDecoder().decode(HermesFeatureReport.self, from: Data(json.utf8))
@@ -340,6 +365,26 @@ final class TetherTests: XCTestCase {
         ).testConnection()
 
         XCTAssertEqual(model, "hermes-agent")
+    }
+
+    func testPrivateConnectionRejectsOrdinaryHermesEndpoint() async throws {
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/capabilities")
+            let payload = #"{"platform":"hermes-agent","auth":{"type":"bearer","required":true},"features":{"run_submission":true,"run_status":true,"run_events_sse":true,"run_stop":true,"runs_idempotency":{"supported":true,"durable":true,"retention_seconds":86400}}}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(payload.utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        var connection = AgentConnection(name: "Private", baseURL: "https://studio.example.ts.net", route: .tailscale)
+        connection.conversationRoute = .privateStudio
+        let client = HermesAPIClient(connection: connection, apiKey: "test-key", session: URLSession(configuration: configuration))
+        do {
+            _ = try await client.requireDurableRuns()
+            XCTFail("Private requires the Studio queue")
+        } catch HermesAPIClient.ClientError.durableRunsUnavailable(let reason) {
+            XCTAssertTrue(reason.contains("Studio queue"))
+        }
     }
 
     func testHandshakeRejectsIncompleteDurableRunCapabilitiesBeforeModelDiscovery() async throws {

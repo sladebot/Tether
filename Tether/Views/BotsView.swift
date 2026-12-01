@@ -222,7 +222,7 @@ struct StudioBotView: View {
                     ForEach(studio.messages) { message in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(message.role == "user" ? "You" : current.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text(.init(message.text)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            ChatMessageContent(content: message.text, markdown: true).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if studio.running { Label("Hermes is working…", systemImage: "circle.dotted").font(.subheadline).foregroundStyle(.secondary) }

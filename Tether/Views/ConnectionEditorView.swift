@@ -13,6 +13,7 @@ struct ConnectionEditorView: View {
     @State private var route: AgentConnection.Route
     @State private var transport: AgentConnection.Transport
     @State private var username: String
+    @State private var conversationRoute: AgentConnection.ConversationRoute?
     @State private var apiKey: String
     @State private var credentialOrigin: URL?
     @State private var originChanged = false
@@ -32,6 +33,7 @@ struct ConnectionEditorView: View {
         _route = State(initialValue: connection?.route ?? .tailscale)
         _transport = State(initialValue: connection?.transport ?? .apiServer)
         _username = State(initialValue: connection?.username ?? "admin")
+        _conversationRoute = State(initialValue: connection?.conversationRoute)
         _apiKey = State(initialValue: apiKey)
         _credentialOrigin = State(initialValue: connection?.normalizedBaseURL)
         _detectedModel = State(initialValue: connection?.modelName)
@@ -40,6 +42,7 @@ struct ConnectionEditorView: View {
     private var draft: AgentConnection {
         let candidate = AgentConnection(id: draftID, name: name, baseURL: address, route: route, transport: transport, username: transport == .dashboard ? username : nil, modelName: detectedModel)
         var result = candidate
+        result.conversationRoute = transport == .apiServer ? conversationRoute : nil
         result.baseURL = candidate.normalizedBaseURL?.absoluteString ?? address
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.name = "Hermes" }
         return result
@@ -72,7 +75,7 @@ struct ConnectionEditorView: View {
             Button {
                 guard credentialOrigin == draft.normalizedBaseURL else { updateCredentialOrigin(); return }
                 inputFocused = false
-                model.upsert(draft, apiKey: apiKey)
+                guard model.upsert(draft, apiKey: apiKey) else { return }
                 if let onSaved { onSaved() } else { dismiss() }
             } label: {
                 Text(existing == nil ? "Add Hermes" : "Save provider").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
@@ -131,6 +134,14 @@ struct ConnectionEditorView: View {
                 SecureField("API token", text: $apiKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($inputFocused)
+            }
+            if transport == .apiServer {
+                Picker("Conversation route", selection: $conversationRoute) {
+                    Text("Existing connection").tag(AgentConnection.ConversationRoute?.none)
+                    ForEach(AgentConnection.ConversationRoute.allCases) { route in
+                        Label(route.title, systemImage: route.icon).tag(Optional(route))
+                    }
+                }
             }
             TextField("Name (optional)", text: $name)
         }

@@ -7,6 +7,7 @@ struct ChatView: View {
     @AppStorage(TetherAppearance.preferenceKey) private var appearance = TetherAppearance.system
     @FocusState private var composerFocused: Bool
     @State private var input = ""
+    @State private var showingRoutes = false
     @State private var showingConnections = false
     @State private var addingServer = false
     @State private var showingModels = false
@@ -51,6 +52,28 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .confirmationDialog("Start a conversation", isPresented: $showingRoutes, titleVisibility: .visible) {
+                if model.selectedConnection?.conversationRoute == nil {
+                    Button("New chat on current connection") {
+                        input = ""
+                        referencedApp = nil
+                        model.newConversation()
+                    }
+                }
+                ForEach(AgentConnection.ConversationRoute.allCases) { route in
+                    let connections = model.connections.filter { $0.conversationRoute == route }
+                    ForEach(connections) { connection in
+                        Button(connections.count == 1 ? route.title : "\(route.title) · \(connection.name)") {
+                            input = ""
+                            referencedApp = nil
+                            model.startConversation(on: connection)
+                        }
+                    }
+                    if connections.isEmpty {
+                        Button("Set up \(route.title)") { showingConnections = true }
+                    }
+                }
+            }
             .sheet(isPresented: $showingConnections) { NavigationStack { ConnectionListView() } }
             .sheet(isPresented: $addingServer) { NavigationStack { ConnectionEditorView() } }
             .sheet(isPresented: $showingModels) { ModelPickerView() }
@@ -83,7 +106,11 @@ struct ChatView: View {
             }.accessibilityLabel("Connections")
             VStack(alignment: .leading, spacing: 1) {
                 Text("Tether").font(.headline)
-                Text(model.selectedConnection?.name ?? "Personal agent").font(.caption).foregroundStyle(.secondary)
+                if let route = model.selectedConversation?.route {
+                    Label(route.title, systemImage: route.icon).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(model.selectedConnection?.name ?? "Personal agent").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Menu {
@@ -96,7 +123,7 @@ struct ChatView: View {
                 Image(systemName: "circle.lefthalf.filled").frame(width: 44, height: 44)
             }.accessibilityLabel("Appearance").accessibilityValue(appearance.rawValue)
             if model.selectedConnection != nil {
-                Button { model.newConversation(); composerFocused = false } label: {
+                Button { showingRoutes = true; composerFocused = false } label: {
                     Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
                 }.accessibilityLabel("New conversation")
             }
@@ -108,7 +135,10 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var connectionStatus: some View {
-        if model.selectedConversation?.pendingRun?.state == .waitingForNetwork || !model.isNetworkAvailable {
+        if let pending = model.selectedConversation?.pendingRun, pending.state == .queued {
+            Label(pending.queueReason ?? "Queued on the Studio", systemImage: "clock")
+                .statusPill(color: Studio.ink)
+        } else if model.selectedConversation?.pendingRun?.state == .waitingForNetwork || !model.isNetworkAvailable {
             Label("Offline — this run will resume automatically", systemImage: "arrow.clockwise.icloud")
                 .statusPill(color: Studio.ink)
         } else {
@@ -137,6 +167,8 @@ struct ChatView: View {
                 Text("Bring your own model. Connect Tether to Hermes on your computer to start a conversation or build a personal tool.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Connect to Hermes") { addingServer = true }.buttonStyle(TetherPrimaryButtonStyle())
+            } else if model.selectedConnection?.conversationRoute != nil && model.selectedConversation?.route == nil {
+                Button("Choose Private or Cloud") { showingRoutes = true }.buttonStyle(TetherPrimaryButtonStyle())
             } else {
                 suggestion("Plan my day", icon: "sun.horizon") {
                     input = "Help me plan my day. Ask me about my priorities first."; composerFocused = true
@@ -162,7 +194,8 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var composer: some View {
-        if model.selectedConnection != nil {
+        if let connection = model.selectedConnection,
+           connection.conversationRoute == nil || model.selectedConversation?.route == connection.conversationRoute {
             VStack(alignment: .leading, spacing: 4) {
                 if let app = referencedApp {
                     HStack {
@@ -205,14 +238,14 @@ struct ChatView: View {
                     }
                 }.buttonStyle(.plain)
                 HStack(spacing: 12) {
-                    if model.selectedConnection?.transport == .apiServer {
+                    if model.selectedConnection?.transport == .apiServer && model.selectedConnection?.conversationRoute == nil {
                         Button { showingModels = true } label: {
                             Label(model.selectedModelChoice?.model ?? model.defaultModelName ?? "Hermes default", systemImage: "cpu")
                                 .lineLimit(1).frame(minHeight: 44)
                         }.accessibilityLabel("Choose model")
                     }
                     Spacer()
-                    if model.selectedConversation?.pendingRun?.runID != nil {
+                    if model.selectedConversation?.pendingRun?.runID != nil && model.selectedConversation?.pendingRun?.state != .queued {
                         Button("Guide task", systemImage: "text.bubble") { showingSteer = true }
                     }
                     if !model.miniApps.isEmpty {
@@ -259,7 +292,7 @@ private struct MessageRow: View {
                     if message.content.isEmpty && pending {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…") }.foregroundStyle(.secondary)
                     } else {
-                        Text(.init(message.content)).textSelection(.enabled).lineSpacing(5)
+                        ChatMessageContent(content: message.content, markdown: true)
                         if !pending {
                             Button { UIPasteboard.general.string = message.content; copied = true } label: {
                                 Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -269,10 +302,91 @@ private struct MessageRow: View {
                 }
                 Spacer(minLength: 24)
             } else {
-                Text(message.content).textSelection(.enabled).padding(.horizontal, 15).padding(.vertical, 10)
+                ChatMessageContent(content: message.content, markdown: false).padding(.horizontal, 15).padding(.vertical, 10)
                     .background(Studio.wash, in: RoundedRectangle(cornerRadius: 18))
             }
         }.frame(maxWidth: .infinity)
+    }
+}
+
+enum ChatWidgetPart: Equatable {
+    case text(String)
+    case widget(String)
+
+    static func parse(_ content: String) -> [Self] {
+        // Match Markdown code first so examples of widget syntax stay readable.
+        let tokens = #/(?m)^[ \t]{0,3}```[^\r\n]*\r?\n[\s\S]*?(?:^[ \t]{0,3}```[ \t]*(?=\r?$)|\z)|`+[^\r\n`]*`+|::widget\s*\{((?:[^{}"'\\]|"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*')*)\}/#
+        let attribute = #/\s*([a-zA-Z][\w-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/#
+        var parts: [Self] = []
+        var start = content.startIndex
+        for token in content.matches(of: tokens) {
+            guard let attributes = token.output.1 else { continue }
+            var rest = attributes[...]
+            var values: [String: String] = [:]
+            while let entry = rest.prefixMatch(of: attribute) {
+                let key = String(entry.output.1)
+                guard values[key] == nil else { break }
+                let quoted = entry.output.2 ?? entry.output.3 ?? ""
+                values[key] = String(quoted).replacing(#/\\(["'\\])/#) { $0.output.1 }
+                rest = rest[entry.range.upperBound...]
+            }
+            guard rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let id = values["id"], !id.trimmingCharacters(in: .whitespaces).isEmpty,
+                  let alt = values["alt"], !alt.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            if start < token.range.lowerBound {
+                parts.append(.text(String(content[start..<token.range.lowerBound])))
+            }
+            parts.append(.widget(alt))
+            start = token.range.upperBound
+        }
+        if start < content.endIndex {
+            parts.append(.text(String(content[start...])))
+        }
+        return parts
+    }
+}
+
+struct ChatMessageContent: View {
+    let content: String
+    let markdown: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(ChatWidgetPart.parse(content).enumerated()), id: \.offset) { _, part in
+                switch part {
+                case .text(let value):
+                    Group {
+                        if markdown { Text(.init(value)) }
+                        else { Text(value) }
+                    }.textSelection(.enabled).lineSpacing(5)
+                case .widget(let summary):
+                    widget(summary)
+                }
+            }
+        }
+    }
+
+    private func widget(_ summary: String) -> some View {
+        let fields = summary.split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
+        let memory = fields.first?.hasPrefix("Memory: ") == true
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(memory ? "Memory" : "Widget", systemImage: memory ? "memorychip" : "rectangle.on.rectangle")
+                .font(.subheadline.bold())
+                .accessibilityAddTraits(.isHeader)
+            if memory, let first = fields.first {
+                Text(first.dropFirst("Memory: ".count)).font(.title3.bold())
+                ForEach(Array(fields.dropFirst().enumerated()), id: \.offset) { _, detail in
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(summary).font(.subheadline)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Studio.paper, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Studio.ink.opacity(0.18)) }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -346,7 +460,7 @@ struct TaskHistory: View {
     @State private var search = ""
 
     private var tasks: [Conversation] {
-        model.conversations.filter { !$0.messages.isEmpty && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)) }
+        model.allConversations.filter { !$0.messages.isEmpty && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)) }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -363,8 +477,15 @@ struct TaskHistory: View {
                                 .foregroundStyle(Studio.accent).frame(width: 40, height: 46)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(task.title).font(.headline).foregroundStyle(Studio.ink).lineLimit(2)
-                                if task.pendingRun != nil { Text("In progress").font(.caption) }
-                                else { Text(task.updatedAt, style: .relative).font(.caption).foregroundStyle(.secondary) }
+                                if let status = task.activityStatus {
+                                    Text([task.route?.title, status].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let reason = task.pendingRun?.queueReason {
+                                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(task.updatedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption)
@@ -388,6 +509,12 @@ struct TaskHistory: View {
             }
             .searchable(text: $search, prompt: "Find a conversation")
             .navigationTitle("Activity")
+            .task {
+                while !Task.isCancelled {
+                    await model.refreshInactiveActivity()
+                    try? await Task.sleep(for: .seconds(4))
+                }
+            }
         }
     }
 }
