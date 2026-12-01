@@ -491,6 +491,10 @@ final class TetherTests: XCTestCase {
 
     func testRunSubmissionUsesIdempotencySessionAndModelRouting() async throws {
         MockURLProtocol.handler = { request in
+            if request.url?.path == "/v1/models" {
+                let body = #"{"data":[{"id":"Qwen"}]}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
             XCTAssertEqual(request.url?.path, "/v1/runs")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), "turn-1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Hermes-Session-Id"), "chat-1")
@@ -508,6 +512,28 @@ final class TetherTests: XCTestCase {
             idempotencyKey: "turn-1"
         )
         XCTAssertEqual(submission.runID, "run_1")
+    }
+
+    func testInklingAliasCannotBypassPrivateQueue() async throws {
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/models")
+            let body = #"{"data":[{"id":"cloud"},{"id":"local","root":"Inkling-2-Mini"}]}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let client = HermesAPIClient(
+            connection: AgentConnection(name: "Hermes", baseURL: "https://host.ts.net", route: .tailscale),
+            apiKey: "key", session: URLSession(configuration: configuration)
+        )
+        do {
+            _ = try await client.createRun(input: "Hello", sessionID: "chat-1", history: [],
+                modelChoice: ModelChoice(provider: "omlx", providerName: "oMLX", model: "local"),
+                idempotencyKey: "turn-1")
+            XCTFail("An Inkling alias must require the Private queue")
+        } catch HermesAPIClient.ClientError.durableRunsUnavailable(let reason) {
+            XCTAssertTrue(reason.contains("Studio Private queue"))
+        }
     }
 
     func testSteeringAuthenticatesAndUsesActiveRunEndpoint() async throws {

@@ -300,6 +300,7 @@ final class HermesStudioStore: ObservableObject {
         configuration.map { "studio.input.\($0.id).\(profile)" }
     }
     func send(_ text: String, profile: StudioProfile) async -> Bool {
+        guard canSubmitBotPrompt(profile) else { return false }
         guard authenticated, selectedProfile == profile.name, let sessionID, !running,
               pendingInput == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let key = inputKey(profile.name) else { return false }
@@ -310,6 +311,7 @@ final class HermesStudioStore: ObservableObject {
         return await retrySavedInput(profile)
     }
     func retrySavedInput(_ profile: StudioProfile) async -> Bool {
+        guard canSubmitBotPrompt(profile) else { return false }
         guard let client, authenticated, selectedProfile == profile.name,
               let saved = pendingInput, saved.profile == profile.name,
               saved.sessionID == sessionID, let key = inputKey(profile.name) else { return false }
@@ -334,6 +336,12 @@ final class HermesStudioStore: ObservableObject {
             self.error = "Message delivery is unconfirmed. Refresh the conversation or retry the saved message; the retry keeps its original identity. \(error.localizedDescription)"
             return false
         }
+    }
+
+    private func canSubmitBotPrompt(_ profile: StudioProfile) -> Bool {
+        guard let model = profile.model, HermesAPIClient.isInkling(model) else { return true }
+        error = "Inkling runs through the Studio queue. Start a Private chat to use it."
+        return false
     }
     func clearSavedInput(_ profile: StudioProfile) {
         guard selectedProfile == profile.name, let key = inputKey(profile.name) else { return }

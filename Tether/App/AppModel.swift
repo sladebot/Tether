@@ -558,7 +558,7 @@ final class AppModel: ObservableObject {
                             self.persistMiniAppJob()
                         }
                         let result = try await client.createRun(input: current.prompt,
-                            sessionID: current.id.uuidString, history: [], modelChoice: current.model,
+                            sessionID: current.id.uuidString.lowercased(), history: [], modelChoice: current.model,
                             idempotencyKey: current.id.uuidString)
                         current.runID = result.runID
                         self.miniAppJob = current
@@ -1032,7 +1032,11 @@ final class AppModel: ObservableObject {
     private func loadConversations(for connectionID: UUID) {
         let loaded = store.loadConversations(for: connectionID)
         conversations = loaded.0
-        if conversations.isEmpty { conversations = [Conversation(connectionID: connectionID)] }
+        if conversations.isEmpty {
+            var conversation = Conversation(connectionID: connectionID)
+            conversation.route = selectedConnection?.conversationRoute
+            conversations = [conversation]
+        }
         selectedConversationID = loaded.1.flatMap { id in conversations.contains(where: { $0.id == id }) ? id : nil }
             ?? conversations.first?.id
         messages = selectedConversation?.messages ?? []

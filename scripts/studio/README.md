@@ -1,9 +1,10 @@
 # Private Hermes queue on the Studio
 
-Tether's new conversation menu uses the route assigned to a saved provider. Add
-two separate API connections and choose **Private** for the queue and **Cloud**
-for a separate Codex-backed Hermes endpoint. Existing providers continue to
-open their existing conversations.
+Add the Studio queue URL and its token in Tether. The default **Automatic**
+setting verifies the endpoint and saves it as **Private** when the authenticated
+capabilities response advertises the queue. Use a separate connection for a
+Cloud Hermes profile. Regular Hermes and oMLX URLs cannot serve as the Private
+queue URL.
 
 ## Studio setup
 

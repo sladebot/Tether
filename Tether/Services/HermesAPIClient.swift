@@ -49,13 +49,26 @@ struct HermesAPIClient: Sendable {
     }
 
     func testConnection() async throws -> String {
+        try await verifyConnection().model
+    }
+
+    func verifyConnection() async throws -> (model: String, isPrivateQueue: Bool) {
         if connection.transport == .dashboard {
-            return try await HermesDashboardClient(connection: connection, accessToken: apiKey, session: session).testConnection()
+            let model = try await HermesDashboardClient(connection: connection, accessToken: apiKey, session: session).testConnection()
+            return (model, false)
         }
-        try await requireDurableRuns()
-        let availableModels = try await models()
-        guard let model = availableModels.first else { throw ClientError.invalidResponse }
-        return model
+        let advertised = try await capabilities()
+        try validateDurableRuns(advertised)
+        guard let model = try await modelEntries().first else { throw ClientError.invalidResponse }
+        let isPrivateQueue = advertised.features?.privateQueue == true
+        if !isPrivateQueue && Self.isInkling(model.root ?? model.id) {
+            throw ClientError.durableRunsUnavailable("Inkling requires the Studio Private queue endpoint")
+        }
+        return (model.id, isPrivateQueue)
+    }
+
+    static func isInkling(_ model: String) -> Bool {
+        model.localizedCaseInsensitiveContains("inkling")
     }
 
     /// Validate the advertised persistence contract before creating durable jobs.
@@ -65,33 +78,12 @@ struct HermesAPIClient: Sendable {
         guard connection.transport == .apiServer else {
             throw ClientError.durableRunsUnavailable("use a Hermes API Server connection")
         }
+        return try validateDurableRuns(await capabilities())
+    }
+
+    private func capabilities() async throws -> APIServerCapabilities {
         do {
-            let capabilities = try await capabilities()
-            guard capabilities.platform == "hermes-agent",
-                  capabilities.auth.type == "bearer",
-                  capabilities.auth.required else {
-                throw ClientError.notHermesAPIServer
-            }
-            if connection.conversationRoute == .privateStudio,
-               capabilities.features?.privateQueue != true {
-                throw ClientError.durableRunsUnavailable("Private requires a Studio queue endpoint")
-            }
-            let required = [
-                ("run submission", capabilities.features?.runSubmission),
-                ("run status", capabilities.features?.runStatus),
-                ("run events", capabilities.features?.runEventsSSE),
-                ("run stop", capabilities.features?.runStop)
-            ]
-            let missing = required.filter { $0.1 != true }.map(\.0)
-            guard missing.isEmpty else {
-                throw ClientError.durableRunsUnavailable("missing \(missing.joined(separator: ", "))")
-            }
-            guard let idempotency = capabilities.features?.runsIdempotency,
-                  idempotency.supported == true, idempotency.durable == true,
-                  let retention = idempotency.retentionSeconds, retention > 0 else {
-                throw ClientError.durableRunsUnavailable("persistent duplicate protection is unavailable")
-            }
-            return retention
+            return try await fetchCapabilities()
         } catch let ClientError.server(status, _) where status == 404 {
             throw ClientError.durableRunsUnavailable("capability discovery is unavailable")
         } catch ClientError.invalidResponse {
@@ -99,7 +91,43 @@ struct HermesAPIClient: Sendable {
         }
     }
 
+    @discardableResult
+    private func validateDurableRuns(_ capabilities: APIServerCapabilities) throws -> TimeInterval {
+        guard capabilities.platform == "hermes-agent",
+              capabilities.auth.type == "bearer",
+              capabilities.auth.required else {
+            throw ClientError.notHermesAPIServer
+        }
+        if connection.conversationRoute == .privateStudio,
+           capabilities.features?.privateQueue != true {
+            throw ClientError.durableRunsUnavailable("Private requires a Studio queue endpoint")
+        }
+        if connection.conversationRoute == .cloud, capabilities.features?.privateQueue == true {
+            throw ClientError.durableRunsUnavailable("this endpoint is the Studio Private queue")
+        }
+        let required = [
+            ("run submission", capabilities.features?.runSubmission),
+            ("run status", capabilities.features?.runStatus),
+            ("run events", capabilities.features?.runEventsSSE),
+            ("run stop", capabilities.features?.runStop)
+        ]
+        let missing = required.filter { $0.1 != true }.map(\.0)
+        guard missing.isEmpty else {
+            throw ClientError.durableRunsUnavailable("missing \(missing.joined(separator: ", "))")
+        }
+        guard let idempotency = capabilities.features?.runsIdempotency,
+              idempotency.supported == true, idempotency.durable == true,
+              let retention = idempotency.retentionSeconds, retention > 0 else {
+            throw ClientError.durableRunsUnavailable("persistent duplicate protection is unavailable")
+        }
+        return retention
+    }
+
     func models() async throws -> [String] {
+        try await modelEntries().map(\.id)
+    }
+
+    private func modelEntries() async throws -> [ModelsEnvelope.Model] {
         guard let url = connection.endpoint("v1/models") else { throw ClientError.invalidURL }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.timeoutInterval = 12
@@ -110,7 +138,7 @@ struct HermesAPIClient: Sendable {
         guard let envelope = try? JSONDecoder().decode(ModelsEnvelope.self, from: data) else {
             throw ClientError.invalidResponse
         }
-        return envelope.data.map(\.id)
+        return envelope.data
     }
 
     func modelOptions() async throws -> (defaultModel: String?, choices: [ModelChoice]) {
@@ -133,6 +161,16 @@ struct HermesAPIClient: Sendable {
         input: String, sessionID: String, history: [ChatMessage],
         modelChoice: ModelChoice?, idempotencyKey: String
     ) async throws -> RunSubmission {
+        if connection.conversationRoute != .privateStudio {
+            let entries = try await modelEntries()
+            let selected = modelChoice.flatMap { choice in entries.first { $0.id == choice.model } }
+            guard let model = modelChoice?.model ?? entries.first?.id else { throw ClientError.invalidResponse }
+            let resolved = selected?.root ?? (modelChoice == nil ? entries.first?.root : nil) ?? model
+            if Self.isInkling(model) || Self.isInkling(resolved) {
+                throw ClientError.durableRunsUnavailable("Inkling requires the Studio Private queue endpoint")
+            }
+        }
+        let modelChoice = connection.conversationRoute == .privateStudio ? nil : modelChoice
         guard let url = connection.endpoint("v1/runs") else { throw ClientError.invalidURL }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -240,7 +278,7 @@ struct HermesAPIClient: Sendable {
         try validate(response, data: data)
     }
 
-    private func capabilities() async throws -> APIServerCapabilities {
+    private func fetchCapabilities() async throws -> APIServerCapabilities {
         guard let url = connection.endpoint("v1/capabilities") else { throw ClientError.invalidURL }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         request.timeoutInterval = 12
@@ -774,7 +812,7 @@ private struct DashboardMessage: Decodable {
 private struct DashboardAPIError: Decodable { let detail: String }
 
 private struct ModelsEnvelope: Decodable {
-    struct Model: Decodable { let id: String }
+    struct Model: Decodable { let id: String; let root: String? }
     let data: [Model]
 }
 

@@ -21,6 +21,7 @@ struct ConnectionEditorView: View {
     @State private var testing = false
     @State private var testResult: String?
     @State private var testSucceeded = false
+    @State private var verifiedPrivateQueue = false
     @State private var testedAt: Date?
     @State private var testTask: Task<Void, Never>?
 
@@ -43,7 +44,7 @@ struct ConnectionEditorView: View {
     private var draft: AgentConnection {
         let candidate = AgentConnection(id: draftID, name: name, baseURL: address, route: route, transport: transport, username: transport == .dashboard ? username : nil, modelName: detectedModel)
         var result = candidate
-        result.conversationRoute = transport == .apiServer ? conversationRoute : nil
+        result.conversationRoute = transport == .apiServer ? (verifiedPrivateQueue ? .privateStudio : conversationRoute) : nil
         result.baseURL = candidate.normalizedBaseURL?.absoluteString ?? address
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { result.name = "Hermes" }
         return result
@@ -76,8 +77,11 @@ struct ConnectionEditorView: View {
             Button {
                 guard credentialOrigin == draft.normalizedBaseURL else { updateCredentialOrigin(); return }
                 inputFocused = false
-                guard model.upsert(draft, apiKey: apiKey) else { return }
-                if let onSaved { onSaved() } else { dismiss() }
+                if transport == .apiServer && !testSucceeded {
+                    runTest(saveOnSuccess: true)
+                } else {
+                    saveProvider()
+                }
             } label: {
                 Text(existing == nil ? "Add Hermes" : "Save provider").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
                     .foregroundStyle(Studio.paper)
@@ -136,9 +140,13 @@ struct ConnectionEditorView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($inputFocused)
             }
-            if transport == .apiServer {
+            if transport == .apiServer, verifiedPrivateQueue {
+                LabeledContent("Conversation route") {
+                    Label("Private", systemImage: "lock.shield")
+                }
+            } else if transport == .apiServer {
                 Picker("Conversation route", selection: $conversationRoute) {
-                    Text("Existing connection").tag(AgentConnection.ConversationRoute?.none)
+                    Text("Automatic").tag(AgentConnection.ConversationRoute?.none)
                     ForEach(AgentConnection.ConversationRoute.allCases) { route in
                         Label(route.title, systemImage: route.icon).tag(Optional(route))
                     }
@@ -230,6 +238,8 @@ struct ConnectionEditorView: View {
     private func resetTest() {
         testTask?.cancel()
         testing = false
+        testSucceeded = false
+        verifiedPrivateQueue = false
         testResult = nil
         testedAt = nil
         detectedModel = nil
@@ -243,21 +253,27 @@ struct ConnectionEditorView: View {
         originChanged = true
     }
 
-    private func runTest() {
+    private func saveProvider() {
+        guard model.upsert(draft, apiKey: apiKey) else { return }
+        if let onSaved { onSaved() } else { dismiss() }
+    }
+
+    private func runTest(saveOnSuccess: Bool = false) {
         guard credentialOrigin == draft.normalizedBaseURL else { updateCredentialOrigin(); return }
         inputFocused = false
+        let connection = draft
         resetTest()
         testing = true
-        let connection = draft
         let key = apiKey
         testTask = Task { @MainActor in
             let start = Date()
             do {
-                let result = try await HermesAPIClient(connection: connection, apiKey: key, session: HermesAPIClient.diagnosticSession).testConnection()
+                let result = try await HermesAPIClient(connection: connection, apiKey: key, session: HermesAPIClient.diagnosticSession).verifyConnection()
                 guard !Task.isCancelled else { return }
-                detectedModel = result
+                detectedModel = result.model
+                verifiedPrivateQueue = result.isPrivateQueue
                 testSucceeded = true
-                testResult = "Server reachable · Authentication accepted · Model catalog available\nCompleted in \(String(format: "%.1f", Date().timeIntervalSince(start))) seconds."
+                testResult = result.isPrivateQueue ? "Private queue verified. Inkling runs on the Studio." : "Server reachable · Authentication accepted · Model catalog available\nCompleted in \(String(format: "%.1f", Date().timeIntervalSince(start))) seconds."
             } catch {
                 guard !Task.isCancelled else { return }
                 testSucceeded = false
@@ -266,18 +282,19 @@ struct ConnectionEditorView: View {
                     case .cannotFindHost, .dnsLookupFailed:
                         testResult = "DNS lookup failed. Verify the hostname, including any new -1 suffix, and connect Tailscale on both devices."
                     case .timedOut, .cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost:
-                        testResult = "Server unreachable (network code \(error.code.rawValue)). Check the Mac is awake, Tailscale is connected, and Serve forwards this port to 127.0.0.1:8642. For LAN, check Wi-Fi and Local Network permission in iOS Settings."
+                        testResult = "Server unreachable (network code \(error.code.rawValue)). Check the Mac is awake, Tailscale is connected, and Serve forwards this port to the intended Hermes service. For LAN, check Wi-Fi and Local Network permission in iOS Settings."
                     default:
                         testResult = "Secure connection failed (network code \(error.code.rawValue)). Check the address and certificate. HTTPS certificates require the hostname, not a numeric Tailscale IP."
                     }
                 } else if case let HermesAPIClient.ClientError.server(status, _) = error {
                     testResult = "Server reachable · HTTP \(status)\n" + ([401, 403].contains(status) ? "Authentication rejected. Check the Hermes API token for this endpoint." : "Check that this route serves Hermes API, not another service.")
                 } else {
-                    testResult = "Hermes API verification failed. Check that this endpoint forwards to port 8642 and uses the selected protocol."
+                    testResult = error.localizedDescription
                 }
             }
             testedAt = Date()
             testing = false
+            if saveOnSuccess && testSucceeded { saveProvider() }
         }
     }
 
