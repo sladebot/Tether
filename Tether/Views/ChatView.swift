@@ -127,12 +127,14 @@ struct ChatView: View {
                 Image(systemName: "circle.lefthalf.filled").frame(width: 44, height: 44)
             }.accessibilityLabel("Appearance").accessibilityValue(appearance.rawValue)
             Button { showingRoutes = true; composerFocused = false } label: {
-                Label("Private / Cloud", systemImage: "square.and.pencil")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .background(Studio.paper, in: Capsule())
-            }.accessibilityHint("Start a new conversation")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("New chat").font(.subheadline.weight(.semibold))
+                    Text("Private or Cloud").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(Studio.paper, in: Capsule())
+            }.accessibilityLabel("New chat").accessibilityHint("Choose Private or Cloud")
         }.foregroundStyle(Studio.ink).padding(.horizontal, 18).padding(.vertical, 4).background(Studio.canvas)
     }
 
