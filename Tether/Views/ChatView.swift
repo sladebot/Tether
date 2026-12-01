@@ -7,7 +7,6 @@ struct ChatView: View {
     @AppStorage(TetherAppearance.preferenceKey) private var appearance = TetherAppearance.system
     @FocusState private var composerFocused: Bool
     @State private var input = ""
-    @State private var showingRoutes = false
     @State private var showingConnections = false
     @State private var addingServer = false
     @State private var routeToConfigure: AgentConnection.ConversationRoute?
@@ -50,31 +49,14 @@ struct ChatView: View {
                     composer
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    chatHeader
+                    conversationRouteToggle
+                }.background(Studio.canvas)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .confirmationDialog("Start a conversation", isPresented: $showingRoutes, titleVisibility: .visible) {
-                if let current = model.selectedConnection, current.conversationRoute == nil {
-                    Button("New chat on current connection") {
-                        input = ""
-                        referencedApp = nil
-                        model.newConversation()
-                    }
-                }
-                ForEach(AgentConnection.ConversationRoute.allCases) { route in
-                    let connections = model.connections.filter { $0.conversationRoute == route }
-                    ForEach(connections) { connection in
-                        Button(connections.count == 1 ? route.title : "\(route.title) · \(connection.name)") {
-                            input = ""
-                            referencedApp = nil
-                            model.startConversation(on: connection)
-                        }
-                    }
-                    if connections.isEmpty {
-                        Button("Set up \(route.title)") { routeToConfigure = route }
-                    }
-                }
-            }
             .sheet(isPresented: $showingConnections) { NavigationStack { ConnectionListView() } }
             .sheet(isPresented: $addingServer) { NavigationStack { ConnectionEditorView() } }
             .sheet(item: $routeToConfigure) { route in
@@ -126,16 +108,74 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "circle.lefthalf.filled").frame(width: 44, height: 44)
             }.accessibilityLabel("Appearance").accessibilityValue(appearance.rawValue)
-            Button { showingRoutes = true; composerFocused = false } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("New chat").font(.subheadline.weight(.semibold))
-                    Text("Private or Cloud").font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .background(Studio.paper, in: Capsule())
-            }.accessibilityLabel("New chat").accessibilityHint("Choose Private or Cloud")
+            Button {
+                composerFocused = false
+                input = ""
+                referencedApp = nil
+                model.newConversation()
+            } label: {
+                Text("New chat").font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(Studio.paper, in: Capsule())
+            }.disabled(model.selectedConnection == nil ||
+                       (model.selectedConnection?.conversationRoute != nil && model.selectedConversation?.route == nil))
         }.foregroundStyle(Studio.ink).padding(.horizontal, 18).padding(.vertical, 4).background(Studio.canvas)
+    }
+
+    private var conversationRouteToggle: some View {
+        let activeRoute = model.selectedConversation?.route
+        return VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(AgentConnection.ConversationRoute.allCases) { route in
+                    let selected = activeRoute == route
+                    let available = model.connections.contains { $0.conversationRoute == route }
+                    Button {
+                        chooseRoute(route)
+                    } label: {
+                        VStack(spacing: 2) {
+                            Label(route.title, systemImage: route.icon)
+                                .font(.subheadline.weight(.semibold))
+                            if !available {
+                                Text("Set up").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(selected ? Studio.paper : Studio.ink)
+                        .background(selected ? Studio.ink : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityHint(selected ? "" : available ? "Starts a new chat on this route" : "Opens provider setup")
+                }
+            }
+            .padding(3)
+            .background(Studio.paper, in: Capsule())
+            if activeRoute == nil, model.selectedConnection?.conversationRoute == nil,
+               let connection = model.selectedConnection {
+                Text("Using \(connection.name) · Existing connection")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if activeRoute != nil {
+                Text("Switching routes starts a new chat")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 6)
+    }
+
+    private func chooseRoute(_ route: AgentConnection.ConversationRoute) {
+        guard model.selectedConversation?.route != route else { return }
+        composerFocused = false
+        guard let connection = model.connections.first(where: { $0.conversationRoute == route }) else {
+            routeToConfigure = route
+            return
+        }
+        input = ""
+        referencedApp = nil
+        model.startConversation(on: connection)
     }
 
     private func isPending(_ message: ChatMessage) -> Bool {
@@ -176,7 +216,7 @@ struct ChatView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Connect to Hermes") { addingServer = true }.buttonStyle(TetherPrimaryButtonStyle())
             } else if model.selectedConnection?.conversationRoute != nil && model.selectedConversation?.route == nil {
-                Button("Choose Private or Cloud") { showingRoutes = true }.buttonStyle(TetherPrimaryButtonStyle())
+                Text("Choose Private or Cloud above to start a chat.").foregroundStyle(.secondary)
             } else {
                 suggestion("Plan my day", icon: "sun.horizon") {
                     input = "Help me plan my day. Ask me about my priorities first."; composerFocused = true
